@@ -1,0 +1,111 @@
+module PersonData where
+
+import Daml.Script
+import DA.Optional (Optional(..))
+import DA.List (delete)
+
+-- 定义 PersonKey 数据类型（用于合约密钥）
+data PersonKey = PersonKey with
+   keyIssuer : Party
+   keyDataId : Text
+ deriving (Eq, Show)
+
+-- 主模板：PersonData
+template PersonData
+ with
+   issuer : Party  
+   owner : Party    
+   dataId : Text     
+   personalInfo : (Text, Text, Int)  -- 元组：(名字, 姓氏, 年龄)
+   addresses : [Text]                 -- 列表：地址集合
+   contact : Optional Text            -- 变体：可选的联系方式
+ where
+   signatory issuer, owner
+   ensure dataId /= ""
+
+   -- 选择 1: 更新个人信息
+   choice UpdatePersonalInfo : ContractId PersonData
+     with
+       newInfo : (Text, Text, Int)
+     controller owner
+     do
+       archive self
+       create this with personalInfo = newInfo
+
+   -- 选择 2: 添加地址
+   choice AddAddress : ContractId PersonData
+     with
+       newAddress : Text
+     controller owner
+     do
+       archive self
+       create this with addresses = newAddress :: addresses
+
+   -- 选择 3: 设置联系方式
+   choice SetContact : ContractId PersonData
+     with
+       newContact : Text
+     controller owner
+     do
+       create this with contact = Some newContact
+
+   -- 选择 4: 清除联系方式
+   choice ClearContact : ContractId PersonData
+     controller owner
+     do
+       archive self
+       create this with contact = None
+
+-- 提议模板：用于实现提议-接受模式
+template PersonDataProposal
+ with
+   proposal : PersonData
+ where
+   signatory proposal.issuer
+   observer proposal.owner 
+  
+   choice Accept : ContractId PersonData
+     controller proposal.owner
+     do
+       create proposal
+
+-- 测试脚本
+test_person_data = script do
+   issuer <- allocateParty "IssuerParty"
+   owner <- allocateParty "OwnerParty"
+  
+   -- 定义初始数据
+   let initialPersonData = PersonData with
+           issuer = issuer
+           owner = owner
+           dataId = "KYC-001"
+           personalInfo = ("Jane", "Doe", 35)
+           addresses = ["10 Downing Street"]
+           contact = Some "old.contact@example.com"
+          
+   -- 第一步：发行方创建提议
+   proposalCid <- submit issuer do
+       createCmd PersonDataProposal with
+           proposal = initialPersonData
+
+   -- 第二步：所有者接受提议，创建正式合约
+   personCid <- submit owner do
+       exerciseCmd proposalCid Accept
+
+   -- 验证初始状态
+   Some contract <- queryContractId issuer personCid
+   assert (contract.contact == Some "old.contact@example.com")
+   
+   -- 定义合约密钥
+   let personKey = PersonKey with keyIssuer = issuer, keyDataId = "KYC-001"
+   
+   -- 第三步：所有者更新联系方式
+   newCid <- submit owner do
+     exerciseCmd personCid SetContact with
+         newContact = "new.contact@example.com"
+    
+   -- 验证更新后的状态
+   Some newContract <- queryContractId owner newCid
+   assert (newContract.contact == Some "new.contact@example.com")
+   
+   return ()
